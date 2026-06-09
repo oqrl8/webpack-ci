@@ -1,0 +1,133 @@
+# =========================================================================
+# Execution Triggers
+# =========================================================================
+trigger:
+  batch: true # Batches simultaneous commits on the same branch together to conserve pipeline capacity
+  branches:
+    include:
+      - main
+      - develop
+
+pool:
+  vmImage: 'ubuntu-latest' # Standardized runner platform ensuring predictable cross-compilation execution environments
+
+variables:
+  npm_config_cache: $(Pipeline.Workspace)/.npm # Directs cache operations into a localized, predictable directory tree
+
+stages:
+  # =========================================================================
+  # Stage 1: Build and Test (CI Validation Layer)
+  # =========================================================================
+  - stage: BuildAndTest
+    displayName: 'Lint, Test and Pack'
+    jobs:
+      - job: PackageApplication
+        steps:
+          # step: Node Selection
+          - task: NodeTool@0
+            inputs:
+              versionSpec: '18.x'
+            displayName: 'Install Node.js'
+
+          # step: Dependency Cache Strategy
+          # Edge Case Mitigation: Checks for a matching package-lock hash before hitting external registries. 
+          # Reduces pipeline dependency vulnerabilities and speeds up overall execution time.
+          - task: Cache@2
+            inputs:
+              key: 'npm | "$(Agent.OS)" | package-lock.json'
+              restoreKeys: |
+                npm | "$(Agent.OS)"
+              path: $(npm_config_cache)
+            displayName: 'Cache Dependencies'
+
+          # step: Clean Dependency Extraction
+          - script: npm ci
+            displayName: 'Clean Install Dependencies'
+
+          # step: Code Architecture Audit
+          # Validates your UI structure to ensure layout parameters match your Figma schema definitions.
+          # linking to <figma> (Executes static code tests and linting constraints to verify code tokens haven't drifted from design tokens)
+          - script: npm run lint
+            displayName: 'Run Code Linters (Figma Sync Validation)'
+
+          # step: Unit Test Verification Loop
+          - script: npm test -- --watchAll=false
+            displayName: 'Execute Component Unit Tests'
+
+          # step: Artifact Stash Operation
+          # Exports the validated codebase out to Azure storage so subsequent release environments use the exact same code.
+          - task: PublishPipelineArtifact@1
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)'
+              artifact: 'source-code'
+            displayName: 'Publish Workspace for Deploy Stages'
+
+  # =========================================================================
+  # Stage 2: Deployment Matrix (CD Environment Orchestration Layer)
+  # =========================================================================
+  - stage: DeployDev
+    displayName: 'Deploy to Development'
+    dependsOn: BuildAndTest
+    condition: succeeded()
+    jobs:
+      - deployment: DeployDevJob
+        environment: 'Development' # Triggers internal webhook structures tracked inside Azure Environment UI panels
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadPipelineArtifact@2
+                  inputs:
+                    artifact: 'source-code'
+                    path: '$(Pipeline.Workspace)/src'
+                # linking to <webpack> (Injects the development argument mode into the compilation step)
+                - script: |
+                    cd $(Pipeline.Workspace)/src
+                    npm ci
+                    npm run build -- --mode development
+                  displayName: 'Execute Webpack Dev Compilation'
+
+  - stage: DeployStaging
+    displayName: 'Deploy to Staging'
+    dependsOn: DeployDev
+    # Edge Case Mitigation: Strict conditional evaluation blocks unapproved development branches from contaminating staging
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployStagingJob
+        environment: 'Staging' # Automatically triggers any manual approval gates configured within the DevOps interface
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadPipelineArtifact@2
+                  inputs:
+                    artifact: 'source-code'
+                    path: '$(Pipeline.Workspace)/src'
+                # linking to <webpack> (Triggers the custom staging compression loop with functional source-mapping enabled)
+                - script: |
+                    cd $(Pipeline.Workspace)/src
+                    npm ci
+                    npm run build -- --mode staging
+                  displayName: 'Execute Webpack Staging Compilation with Source Maps'
+
+  - stage: DeployProduction
+    displayName: 'Deploy to Production'
+    dependsOn: DeployStaging
+    condition: and(succeeded(), eq(variables['Build.SourceBranch'], 'refs/heads/main'))
+    jobs:
+      - deployment: DeployProdJob
+        environment: 'Production' # Dedicated environment scope with business-signoff gates
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - task: DownloadPipelineArtifact@2
+                  inputs:
+                    artifact: 'source-code'
+                    path: '$(Pipeline.Workspace)/src'
+                # linking to <webpack> (Executes global minification, strips console statements, and generates completely clean static bundles)
+                - script: |
+                    cd $(Pipeline.Workspace)/src
+                    npm ci
+                    npm run build -- --mode production
+                  displayName: 'Execute Webpack Production Hardening Compilation'
